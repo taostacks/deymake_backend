@@ -19,10 +19,6 @@ class CloudinaryUploadService
             'public_id' => $type === 'svga' ? $publicId.'.svga' : $publicId,
             'overwrite' => false,
         ];
-        if ($type === 'svga') {
-            $options['allowed_formats'] = ['svga'];
-        }
-
         $result = $this->client()->uploadApi()->upload($file->getRealPath(), $options);
 
         $secureUrl = $result['secure_url'] ?? null;

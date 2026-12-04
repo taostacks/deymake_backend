@@ -90,6 +90,47 @@ class SvgaUploadTest extends TestCase
         }
     }
 
+    public function test_valid_zlib_protobuf_svga_upload_is_stored_as_a_raw_asset(): void
+    {
+        $this->assertProtobufSvgaUploadAccepted();
+    }
+
+    public function test_valid_zlib_protobuf_svga_upload_allows_default_empty_frame_messages(): void
+    {
+        $this->assertProtobufSvgaUploadAccepted(true);
+    }
+
+    private function assertProtobufSvgaUploadAccepted(bool $emptyFrame = false): void
+    {
+        $user = User::factory()->create();
+        Sanctum::actingAs($user);
+
+        [$path, $file] = $this->makeProtobufSvgaUpload($emptyFrame);
+        $publicUrl = 'https://res.cloudinary.com/demo/raw/upload/gift.svga';
+
+        $this->partialMock(CloudinaryUploadService::class, function ($mock) use ($publicUrl): void {
+            $mock->shouldReceive('upload')
+                ->once()
+                ->withArgs(fn ($file, $type): bool => $file instanceof UploadedFile && $type === 'svga')
+                ->andReturn([
+                    'disk' => 'cloudinary',
+                    'path' => $publicUrl,
+                    'url' => $publicUrl,
+                    'processed_url' => $publicUrl,
+                    'processing_status' => 'completed',
+                ]);
+        });
+
+        try {
+            $this->postJson('/api/uploads', ['file' => $file])
+                ->assertCreated()
+                ->assertJsonPath('data.upload.type', 'svga')
+                ->assertJsonPath('data.upload.url', $publicUrl);
+        } finally {
+            @unlink($path);
+        }
+    }
+
     public function test_svga_extension_does_not_allow_non_archive_content(): void
     {
         $user = User::factory()->create();
@@ -225,5 +266,66 @@ class SvgaUploadTest extends TestCase
             $path,
             new UploadedFile($path, 'gift.svga', 'application/octet-stream', UPLOAD_ERR_OK, true),
         ];
+    }
+
+    private function makeProtobufSvgaUpload(bool $emptyFrame = false): array
+    {
+        $png = base64_decode('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/tmcAAAAASUVORK5CYII=');
+        $layout = $this->protobufFloatField(1, 0)
+            .$this->protobufFloatField(2, 0)
+            .$this->protobufFloatField(3, 100)
+            .$this->protobufFloatField(4, 100);
+        $frame = $emptyFrame
+            ? ''
+            : $this->protobufFloatField(1, 1)
+                .$this->protobufBytesField(2, $layout);
+        $sprite = $this->protobufBytesField(1, 'gift')
+            .$this->protobufBytesField(2, $frame);
+        $parameters = $this->protobufFloatField(1, 100)
+            .$this->protobufFloatField(2, 100)
+            .$this->protobufVarintField(3, 20)
+            .$this->protobufVarintField(4, 1);
+        $image = $this->protobufBytesField(1, 'gift')
+            .$this->protobufBytesField(2, $png);
+        $movie = $this->protobufBytesField(1, '2.1.0')
+            .$this->protobufBytesField(2, $parameters)
+            .$this->protobufBytesField(3, $image)
+            .$this->protobufBytesField(4, $sprite);
+
+        $path = tempnam(sys_get_temp_dir(), 'protobuf-svga-');
+        file_put_contents($path, gzcompress($movie));
+
+        return [
+            $path,
+            new UploadedFile($path, 'gift.svga', 'application/zlib', UPLOAD_ERR_OK, true),
+        ];
+    }
+
+    private function protobufBytesField(int $number, string $value): string
+    {
+        return $this->protobufVarint(($number << 3) | 2)
+            .$this->protobufVarint(strlen($value))
+            .$value;
+    }
+
+    private function protobufFloatField(int $number, float $value): string
+    {
+        return $this->protobufVarint(($number << 3) | 5).pack('g', $value);
+    }
+
+    private function protobufVarintField(int $number, int $value): string
+    {
+        return $this->protobufVarint($number << 3).$this->protobufVarint($value);
+    }
+
+    private function protobufVarint(int $value): string
+    {
+        $bytes = '';
+        while ($value > 0x7f) {
+            $bytes .= chr(($value & 0x7f) | 0x80);
+            $value >>= 7;
+        }
+
+        return $bytes.chr($value);
     }
 }

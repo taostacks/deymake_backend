@@ -37,6 +37,10 @@ class UploadController extends Controller
 
     private const MAX_SVGA_SPEC_BYTES = 10485760;
 
+    private const MAX_SVGA_PROTOBUF_FIELDS = 10000;
+
+    private const MAX_SVGA_PROTOBUF_FRAMES = 100000;
+
     public function media(Upload $upload)
     {
         $isDiscoverableVideo = Video::query()->where('upload_id', $upload->id)->discoverable()->exists();
@@ -277,7 +281,12 @@ class UploadController extends Controller
 
         $archive = new \ZipArchive();
         if ($archive->open($path, \ZipArchive::CHECKCONS) !== true) {
-            return false;
+            $compressedContents = @file_get_contents($path);
+            $movieData = is_string($compressedContents)
+                ? @zlib_decode($compressedContents, self::MAX_SVGA_UNCOMPRESSED_BYTES)
+                : false;
+
+            return is_string($movieData) && $this->isValidProtobufSvga($movieData);
         }
 
         try {
@@ -395,5 +404,264 @@ class UploadController extends Controller
         } finally {
             $archive->close();
         }
+    }
+
+    private function isValidProtobufSvga(string $movieData): bool
+    {
+        $fields = $this->readProtobufFields($movieData);
+        $version = $this->protobufString($movieData, $this->firstProtobufField($fields ?? [], 1, 2));
+        $parametersField = $this->firstProtobufField($fields ?? [], 2, 2);
+
+        if (
+            ! is_array($fields)
+            || ! is_string($version)
+            || preg_match('/^\d+\.\d+\.\d+$/D', $version) !== 1
+            || ! is_array($parametersField)
+        ) {
+            return false;
+        }
+
+        $parameters = $this->readProtobufFields(
+            $movieData,
+            $parametersField['offset'],
+            $parametersField['length'],
+        );
+        if (! is_array($parameters)) {
+            return false;
+        }
+
+        $width = $this->protobufFloat($movieData, $parameters, 1);
+        $height = $this->protobufFloat($movieData, $parameters, 2);
+        $fps = $this->firstProtobufField($parameters, 3, 0)['value'] ?? 0;
+        $frameCount = $this->firstProtobufField($parameters, 4, 0)['value'] ?? 0;
+        if (
+            ! is_float($width)
+            || ! is_finite($width)
+            || $width <= 0
+            || ! is_float($height)
+            || ! is_finite($height)
+            || $height <= 0
+            || ! is_int($fps)
+            || $fps <= 0
+            || ! is_int($frameCount)
+            || $frameCount <= 0
+        ) {
+            return false;
+        }
+
+        $audioKeys = [];
+        foreach ($fields[5] ?? [] as $audioField) {
+            if (($audioField['wireType'] ?? null) !== 2) {
+                return false;
+            }
+
+            $audio = $this->readProtobufFields($movieData, $audioField['offset'], $audioField['length']);
+            $audioKey = is_array($audio)
+                ? $this->protobufString($movieData, $this->firstProtobufField($audio, 1, 2))
+                : null;
+            if (! is_string($audioKey) || $audioKey === '' || isset($audioKeys[$audioKey])) {
+                return false;
+            }
+            $audioKeys[$audioKey] = true;
+        }
+
+        $assets = [];
+        $fileInfo = new \finfo(FILEINFO_MIME_TYPE);
+        foreach ($fields[3] ?? [] as $imageField) {
+            if (
+                ($imageField['wireType'] ?? null) !== 2
+                || count($assets) >= self::MAX_SVGA_ARCHIVE_ENTRIES
+            ) {
+                return false;
+            }
+
+            $imageEntry = $this->readProtobufFields($movieData, $imageField['offset'], $imageField['length']);
+            if (! is_array($imageEntry)) {
+                return false;
+            }
+
+            $imageKey = $this->protobufString($movieData, $this->firstProtobufField($imageEntry, 1, 2));
+            $imageData = $this->firstProtobufField($imageEntry, 2, 2);
+            if (
+                ! is_string($imageKey)
+                || $imageKey === ''
+                || ! is_array($imageData)
+                || $imageData['length'] < 8
+                || isset($assets[$imageKey])
+            ) {
+                return false;
+            }
+
+            $assetBytes = substr($movieData, $imageData['offset'], $imageData['length']);
+            $assetMime = $fileInfo->buffer($assetBytes);
+            if (isset($audioKeys[$imageKey])) {
+                if (! is_string($assetMime) || ! str_starts_with($assetMime, 'audio/')) {
+                    return false;
+                }
+                $assets[$imageKey] = 'audio';
+                continue;
+            }
+
+            if (
+                substr($assetBytes, 0, 8) !== "\x89PNG\r\n\x1a\n"
+                || $assetMime !== 'image/png'
+            ) {
+                return false;
+            }
+
+            if (function_exists('getimagesizefromstring')) {
+                $imageInfo = @getimagesizefromstring($assetBytes);
+                if (! is_array($imageInfo) || ($imageInfo[2] ?? null) !== IMAGETYPE_PNG) {
+                    return false;
+                }
+            }
+
+            $assets[$imageKey] = 'image';
+        }
+
+        foreach (array_keys($audioKeys) as $audioKey) {
+            if (($assets[$audioKey] ?? null) !== 'audio') {
+                return false;
+            }
+        }
+
+        $sprites = $fields[4] ?? [];
+        if ($sprites === []) {
+            return false;
+        }
+
+        $totalFrames = 0;
+        foreach ($sprites as $spriteField) {
+            if (($spriteField['wireType'] ?? null) !== 2) {
+                return false;
+            }
+
+            $sprite = $this->readProtobufFields($movieData, $spriteField['offset'], $spriteField['length']);
+            if (! is_array($sprite)) {
+                return false;
+            }
+
+            $imageKeyField = $this->firstProtobufField($sprite, 1, 2);
+            $imageKey = $imageKeyField === null ? '' : $this->protobufString($movieData, $imageKeyField);
+            if ($imageKey === null || ($imageKey !== '' && ($assets[$imageKey] ?? null) !== 'image')) {
+                return false;
+            }
+
+            $frames = $sprite[2] ?? [];
+            if ($frames === []) {
+                return false;
+            }
+
+            $totalFrames += count($frames);
+            if ($totalFrames > self::MAX_SVGA_PROTOBUF_FRAMES) {
+                return false;
+            }
+
+            foreach ($frames as $frameField) {
+                if (($frameField['wireType'] ?? null) !== 2) {
+                    return false;
+                }
+
+                $frame = $this->readProtobufFields($movieData, $frameField['offset'], $frameField['length']);
+                if (! is_array($frame)) {
+                    return false;
+                }
+            }
+        }
+
+        return true;
+    }
+
+    private function readProtobufFields(string $data, int $start = 0, ?int $length = null): ?array
+    {
+        $dataLength = strlen($data);
+        $end = $start + ($length ?? ($dataLength - $start));
+        if ($start < 0 || $end > $dataLength || $end < $start) {
+            return null;
+        }
+
+        $fields = [];
+        $offset = $start;
+        $fieldCount = 0;
+        while ($offset < $end) {
+            $tag = $this->readProtobufVarint($data, $offset, $end);
+            if ($tag === null || ($tag >> 3) < 1 || ++$fieldCount > self::MAX_SVGA_PROTOBUF_FIELDS) {
+                return null;
+            }
+
+            $fieldNumber = $tag >> 3;
+            $wireType = $tag & 7;
+            if ($wireType === 0) {
+                $value = $this->readProtobufVarint($data, $offset, $end);
+                if ($value === null) {
+                    return null;
+                }
+                $field = ['wireType' => $wireType, 'value' => $value];
+            } elseif ($wireType === 1 || $wireType === 5) {
+                $valueLength = $wireType === 1 ? 8 : 4;
+                if ($offset + $valueLength > $end) {
+                    return null;
+                }
+                $field = ['wireType' => $wireType, 'offset' => $offset, 'length' => $valueLength];
+                $offset += $valueLength;
+            } elseif ($wireType === 2) {
+                $valueLength = $this->readProtobufVarint($data, $offset, $end);
+                if ($valueLength === null || $valueLength > $end - $offset) {
+                    return null;
+                }
+                $field = ['wireType' => $wireType, 'offset' => $offset, 'length' => $valueLength];
+                $offset += $valueLength;
+            } else {
+                return null;
+            }
+
+            $fields[$fieldNumber][] = $field;
+        }
+
+        return $fields;
+    }
+
+    private function readProtobufVarint(string $data, int &$offset, int $end): ?int
+    {
+        $value = 0;
+        $shift = 0;
+        while ($offset < $end && $shift < 63) {
+            $byte = ord($data[$offset++]);
+            $value |= ($byte & 0x7f) << $shift;
+            if (($byte & 0x80) === 0) {
+                return $value;
+            }
+            $shift += 7;
+        }
+
+        return null;
+    }
+
+    private function firstProtobufField(array $fields, int $number, int $wireType): ?array
+    {
+        $field = $fields[$number][0] ?? null;
+
+        return is_array($field) && ($field['wireType'] ?? null) === $wireType ? $field : null;
+    }
+
+    private function protobufString(string $data, ?array $field): ?string
+    {
+        if (! is_array($field) || ($field['wireType'] ?? null) !== 2) {
+            return null;
+        }
+
+        return substr($data, $field['offset'], $field['length']);
+    }
+
+    private function protobufFloat(string $data, array $fields, int $number): ?float
+    {
+        $field = $this->firstProtobufField($fields, $number, 5);
+        if (! is_array($field) || ($field['length'] ?? null) !== 4) {
+            return null;
+        }
+
+        $value = unpack('g', substr($data, $field['offset'], 4));
+
+        return is_array($value) && isset($value[1]) ? (float) $value[1] : null;
     }
 }
