@@ -468,6 +468,168 @@ class AuthController extends Controller
         ]);
     }
 
+    public function sendAccountEmailVerificationCode(Request $request): JsonResponse
+    {
+        /** @var User $user */
+        $user = $request->user();
+        if ($user->email_verified_at) {
+            return response()->json([
+                'message' => __('messages.auth.already_verified'),
+                'data' => [
+                    'user' => new UserResource($user),
+                ],
+            ]);
+        }
+
+        $this->issueVerificationCode($user);
+
+        return response()->json([
+            'message' => __('messages.auth.verification_code_sent'),
+            'data' => [
+                'email' => $user->email,
+                'expiresInMinutes' => self::VERIFICATION_CODE_TTL_MINUTES,
+            ],
+        ]);
+    }
+
+    public function verifyAccountEmailCode(Request $request): JsonResponse
+    {
+        $validated = $request->validate([
+            'code' => ['required', 'string', 'size:4'],
+        ]);
+
+        /** @var User $user */
+        $user = $request->user();
+        if ($user->email_verified_at) {
+            return response()->json([
+                'message' => __('messages.auth.already_verified'),
+                'data' => [
+                    'user' => new UserResource($user),
+                ],
+            ]);
+        }
+
+        $verification = DB::table('email_verification_codes')
+            ->where('email', $user->email)
+            ->where('user_id', $user->id)
+            ->first();
+
+        if (! $verification || ! hash_equals((string) $verification->code, $validated['code'])) {
+            return response()->json([
+                'message' => __('messages.auth.verification_code_invalid'),
+                'errors' => [
+                    'code' => [__('messages.auth.verification_code_invalid_detail')],
+                ],
+            ], 422);
+        }
+
+        if (Carbon::parse($verification->expires_at)->isPast()) {
+            DB::table('email_verification_codes')->where('email', $user->email)->delete();
+
+            return response()->json([
+                'message' => __('messages.auth.verification_code_expired'),
+                'errors' => [
+                    'code' => [__('messages.auth.verification_code_expired_detail')],
+                ],
+            ], 422);
+        }
+
+        $user->forceFill(['email_verified_at' => now()])->save();
+        DB::table('email_verification_codes')->where('email', $user->email)->delete();
+
+        return response()->json([
+            'message' => __('messages.auth.email_verified'),
+            'data' => [
+                'user' => new UserResource($user->fresh()),
+            ],
+        ]);
+    }
+
+    public function sendAccountPhoneVerificationCode(Request $request, SmsSender $sms): JsonResponse
+    {
+        /** @var User $user */
+        $user = $request->user();
+        $phone = trim((string) $user->phone);
+
+        if ($phone === '') {
+            return response()->json([
+                'message' => __('validation.required', ['attribute' => 'phone']),
+                'errors' => [
+                    'phone' => [__('validation.required', ['attribute' => 'phone'])],
+                ],
+            ], 422);
+        }
+
+        if ($user->phone_verified_at) {
+            return response()->json([
+                'message' => __('messages.auth.already_verified'),
+                'data' => [
+                    'user' => new UserResource($user),
+                ],
+            ]);
+        }
+
+        $this->issuePhoneCode($phone, 'account_verification', $sms, 'messages.auth.phone_code_sms_message');
+
+        return response()->json([
+            'message' => __('messages.auth.phone_code_sent'),
+            'data' => [
+                'phone' => $phone,
+                'expiresInMinutes' => self::VERIFICATION_CODE_TTL_MINUTES,
+            ],
+        ]);
+    }
+
+    public function verifyAccountPhoneCode(Request $request): JsonResponse
+    {
+        $validated = $request->validate([
+            'code' => ['required', 'string', 'size:4'],
+        ]);
+
+        /** @var User $user */
+        $user = $request->user();
+        $phone = trim((string) $user->phone);
+        if ($phone === '') {
+            return response()->json([
+                'message' => __('validation.required', ['attribute' => 'phone']),
+                'errors' => [
+                    'phone' => [__('validation.required', ['attribute' => 'phone'])],
+                ],
+            ], 422);
+        }
+
+        if ($user->phone_verified_at) {
+            return response()->json([
+                'message' => __('messages.auth.already_verified'),
+                'data' => [
+                    'user' => new UserResource($user),
+                ],
+            ]);
+        }
+
+        if (! $this->phoneCodeIsValid($phone, $validated['code'], 'account_verification')) {
+            return response()->json([
+                'message' => __('messages.auth.phone_code_invalid'),
+                'errors' => [
+                    'code' => [__('messages.auth.phone_code_invalid')],
+                ],
+            ], 422);
+        }
+
+        $user->forceFill(['phone_verified_at' => now()])->save();
+        DB::table('phone_verification_codes')
+            ->where('phone', $phone)
+            ->where('purpose', 'account_verification')
+            ->delete();
+
+        return response()->json([
+            'message' => __('messages.auth.phone_verified'),
+            'data' => [
+                'user' => new UserResource($user->fresh()),
+            ],
+        ]);
+    }
+
     public function me(Request $request): JsonResponse
     {
         return response()->json([

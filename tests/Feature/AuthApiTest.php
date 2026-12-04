@@ -306,6 +306,66 @@ class AuthApiTest extends TestCase
         ]);
     }
 
+    public function test_authenticated_user_can_verify_their_email_from_creator_tools(): void
+    {
+        Notification::fake();
+        $user = User::factory()->create(['email_verified_at' => null]);
+        $token = $user->createToken('test-token')->plainTextToken;
+        $headers = ['Authorization' => 'Bearer '.$token];
+
+        $this->withHeaders($headers)
+            ->postJson('/api/auth/account/email-verification/send')
+            ->assertOk()
+            ->assertJsonPath('data.email', $user->email);
+
+        $code = DB::table('email_verification_codes')->where('email', $user->email)->value('code');
+
+        $this->withHeaders($headers)
+            ->postJson('/api/auth/account/email-verification/verify', ['code' => $code])
+            ->assertOk()
+            ->assertJsonPath('data.user.email', $user->email)
+            ->assertJsonPath('data.user.emailVerifiedAt', fn ($value) => is_string($value));
+
+        $this->assertNotNull($user->fresh()->email_verified_at);
+        $this->assertDatabaseMissing('email_verification_codes', ['email' => $user->email]);
+    }
+
+    public function test_authenticated_user_can_verify_their_phone_from_creator_tools(): void
+    {
+        $this->mock(SmsSender::class, function (MockInterface $mock): void {
+            $mock->shouldReceive('send')->once();
+        });
+
+        $user = User::factory()->create([
+            'phone' => '+2348012345678',
+            'phone_verified_at' => null,
+        ]);
+        $token = $user->createToken('test-token')->plainTextToken;
+        $headers = ['Authorization' => 'Bearer '.$token];
+
+        $this->withHeaders($headers)
+            ->postJson('/api/auth/account/phone-verification/send')
+            ->assertOk()
+            ->assertJsonPath('data.phone', $user->phone);
+
+        $code = DB::table('phone_verification_codes')
+            ->where('phone', $user->phone)
+            ->where('purpose', 'account_verification')
+            ->value('code');
+
+        $this->withHeaders($headers)
+            ->postJson('/api/auth/account/phone-verification/verify', ['code' => $code])
+            ->assertOk()
+            ->assertJsonPath('data.user.phone', $user->phone)
+            ->assertJsonPath('data.user.phoneVerifiedAt', fn ($value) => is_string($value));
+
+        $this->assertNotNull($user->fresh()->phone_verified_at);
+        $this->assertDatabaseMissing('phone_verification_codes', [
+            'phone' => $user->phone,
+            'purpose' => 'account_verification',
+        ]);
+    }
+
     public function test_user_can_register_with_phone_after_verifying_code(): void
     {
         $this->mock(SmsSender::class)->shouldReceive('send')->zeroOrMoreTimes();

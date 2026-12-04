@@ -143,6 +143,10 @@ use Illuminate\Support\Facades\Route;
         Route::prefix('auth')->group(function (): void {
             Route::get('/me', [AuthController::class, 'me']);
             Route::post('/logout', [AuthController::class, 'logout']);
+            Route::post('/account/email-verification/send', [AuthController::class, 'sendAccountEmailVerificationCode'])->middleware('throttle:5,10');
+            Route::post('/account/email-verification/verify', [AuthController::class, 'verifyAccountEmailCode'])->middleware('throttle:10,1');
+            Route::post('/account/phone-verification/send', [AuthController::class, 'sendAccountPhoneVerificationCode'])->middleware('throttle:5,10');
+            Route::post('/account/phone-verification/verify', [AuthController::class, 'verifyAccountPhoneCode'])->middleware('throttle:10,1');
         });
 
         Route::post('/uploads', [UploadController::class, 'store']);
