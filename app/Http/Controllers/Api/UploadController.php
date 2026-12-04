@@ -107,7 +107,7 @@ class UploadController extends Controller
 
         $validated = $request->validate([
             'file' => match (true) {
-                $isSvga => ['required', 'file', 'mimetypes:application/zip,application/x-zip-compressed,application/x-svga,application/octet-stream', 'max:10240'],
+                $isSvga => ['required', 'file', 'max:10240'],
                 $isLottie => ['required', 'file', 'mimetypes:application/json,text/plain,application/zip,application/octet-stream', 'max:10240'],
                 default => ['required', 'file', 'mimetypes:image/jpeg,image/png,image/gif,video/mp4,video/quicktime,video/x-msvideo'],
             },

@@ -53,6 +53,43 @@ class SvgaUploadTest extends TestCase
         ]);
     }
 
+    public function test_valid_svga_upload_accepts_platform_specific_detected_mime(): void
+    {
+        $user = User::factory()->create();
+        Sanctum::actingAs($user);
+
+        [$path] = $this->makeSvgaUpload();
+        $file = new class($path, 'gift.svga', 'application/octet-stream', UPLOAD_ERR_OK, true) extends UploadedFile
+        {
+            public function getMimeType(): ?string
+            {
+                return 'application/vnd.example-svga';
+            }
+        };
+        $publicUrl = 'https://res.cloudinary.com/demo/raw/upload/gift.svga';
+
+        $this->partialMock(CloudinaryUploadService::class, function ($mock) use ($publicUrl): void {
+            $mock->shouldReceive('upload')
+                ->once()
+                ->andReturn([
+                    'disk' => 'cloudinary',
+                    'path' => $publicUrl,
+                    'url' => $publicUrl,
+                    'processed_url' => $publicUrl,
+                    'processing_status' => 'completed',
+                ]);
+        });
+
+        try {
+            $this->postJson('/api/uploads', ['file' => $file])
+                ->assertCreated()
+                ->assertJsonPath('data.upload.type', 'svga')
+                ->assertJsonPath('data.upload.url', $publicUrl);
+        } finally {
+            @unlink($path);
+        }
+    }
+
     public function test_svga_extension_does_not_allow_non_archive_content(): void
     {
         $user = User::factory()->create();
