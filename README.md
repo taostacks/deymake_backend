@@ -1,6 +1,6 @@
 # DeyMake — Laravel Backend
 
-> **Start here:** [PROJECT_OVERVIEW.md](../PROJECT_OVERVIEW.md) — full architectural map of the DeyMake platform (28 feature areas, controllers, routes, models, resources, and their frontend consumers).
+> **Project map:** [PROJECT_OVERVIEW.md](../PROJECT_OVERVIEW.md). For the current code-derived status of active frontend features, backend APIs, partial flows, and dormant routes, see [PROJECT_FEATURES.md](../PROJECT_FEATURES.md).
 
 ## DeyMake Local Setup
 
@@ -189,44 +189,17 @@ After changing broadcasting or Reverb env values, also run:
 
 - `php artisan optimize:clear`
 
-"# deymake_backend"
+## Current implementation map
 
+The backend API is registered in `routes/api.php`; inspect its effective
+routes and middleware with:
 
+```powershell
+php artisan route:list --path=api
+php artisan test --compact
+```
 
-
-<script>
-  window.fbAsyncInit = function() {
-    FB.init({
-      appId      : '{your-app-id}',
-      cookie     : true,
-      xfbml      : true,
-      version    : '{api-version}'
-    });
-      
-    FB.AppEvents.logPageView();   
-      
-  };
-
-  (function(d, s, id){
-     var js, fjs = d.getElementsByTagName(s)[0];
-     if (d.getElementById(id)) {return;}
-     js = d.createElement(s); js.id = id;
-     js.src = "https://connect.facebook.net/en_US/sdk.js";
-     fjs.parentNode.insertBefore(js, fjs);
-   }(document, 'script', 'facebook-jssdk'));
-</script>
-
-
-
-
-{
-    status: 'connected',
-    authResponse: {
-        accessToken: '...',
-        expiresIn:'...',
-        signedRequest:'...',
-        userID:'...'
-    }
-}
-
-
+The repository-level [PROJECT_FEATURES.md](../PROJECT_FEATURES.md) distinguishes
+active frontend integrations from backend-only and dormant functionality.
+Provider configuration is deployment-specific; the presence of a controller or
+route does not indicate that credentials or production services are configured.

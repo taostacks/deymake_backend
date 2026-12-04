@@ -20,12 +20,17 @@ class GiftApiTest extends TestCase
     public function test_catalog_returns_active_gifts_only(): void
     {
         Sanctum::actingAs(User::factory()->create());
-        $active = Gift::factory()->create(['name' => 'Active Rose']);
+        $animationUrl = 'https://res.cloudinary.com/example/raw/upload/gift.svga';
+        $active = Gift::factory()->create([
+            'name' => 'Active Rose',
+            'animation_url' => $animationUrl,
+        ]);
         Gift::factory()->inactive()->create(['name' => 'Hidden Gift']);
 
         $this->getJson('/api/gifts')
             ->assertOk()
             ->assertJsonPath('data.gifts.0.id', $active->id)
+            ->assertJsonPath('data.gifts.0.animationUrl', $animationUrl)
             ->assertJsonMissing(['name' => 'Hidden Gift']);
     }
 
@@ -48,7 +53,12 @@ class GiftApiTest extends TestCase
         Event::fake([LiveEngagementCreated::class]);
         $sender = User::factory()->create();
         $recipient = User::factory()->create();
-        $gift = Gift::factory()->create(['coin_cost' => 25, 'price_amount' => 2500]);
+        $animationUrl = 'https://res.cloudinary.com/example/raw/upload/gift.svga';
+        $gift = Gift::factory()->create([
+            'coin_cost' => 25,
+            'price_amount' => 2500,
+            'animation_url' => $animationUrl,
+        ]);
         $video = Video::create([
             'user_id' => $recipient->id,
             'type' => 'video',
@@ -82,7 +92,13 @@ class GiftApiTest extends TestCase
             'type' => 'gift_credit',
             'amount' => 5000,
         ]);
-        Event::assertDispatched(LiveEngagementCreated::class, fn (LiveEngagementCreated $event) => $event->videoId === $video->id);
+        Event::assertDispatched(
+            LiveEngagementCreated::class,
+            fn (LiveEngagementCreated $event) => $event->videoId === $video->id
+                && data_get($event->engagement, 'metadata.animationUrl') === $animationUrl
+                && data_get($event->engagement, 'metadata.giftCount') === 2
+                && data_get($event->broadcastWith(), 'engagement.metadata.animationUrl') === $animationUrl
+        );
     }
 
     public function test_user_cannot_send_gift_to_self_and_can_read_history(): void

@@ -12,12 +12,18 @@ class CloudinaryUploadService
 {
     public function upload(UploadedFile $file, string $type, ?int $userId = null): array
     {
-        $result = $this->client()->uploadApi()->upload($file->getRealPath(), [
-            'resource_type' => 'auto',
+        $publicId = (string) Str::uuid();
+        $options = [
+            'resource_type' => $this->resourceTypeFor($type),
             'folder' => $this->folderFor($type, $userId),
-            'public_id' => (string) Str::uuid(),
+            'public_id' => $type === 'svga' ? $publicId.'.svga' : $publicId,
             'overwrite' => false,
-        ]);
+        ];
+        if ($type === 'svga') {
+            $options['allowed_formats'] = ['svga'];
+        }
+
+        $result = $this->client()->uploadApi()->upload($file->getRealPath(), $options);
 
         $secureUrl = $result['secure_url'] ?? null;
 
@@ -105,17 +111,22 @@ class CloudinaryUploadService
     protected function folderFor(string $type, ?int $userId = null): string
     {
         $baseFolder = trim((string) config('services.cloudinary.folder', 'deymake/uploads'), '/');
+        $mediaFolder = match ($type) {
+            'video' => 'videos',
+            'svga' => 'animations/svga',
+            default => 'images',
+        };
 
         return implode('/', array_filter([
             $baseFolder,
-            $type === 'video' ? 'videos' : 'images',
+            $mediaFolder,
             $userId ? 'user-'.$userId : null,
         ]));
     }
 
     public function processedUrlFor(string $secureUrl, string $type): string
     {
-        if ($type === 'lottie') {
+        if (in_array($type, ['lottie', 'svga'], true)) {
             return $secureUrl;
         }
 
@@ -138,7 +149,11 @@ class CloudinaryUploadService
 
     protected function resourceTypeFor(string $type): string
     {
-        return $type === 'video' ? 'video' : 'image';
+        return match ($type) {
+            'video' => 'video',
+            'svga' => 'raw',
+            default => 'image',
+        };
     }
 
     protected function publicIdFor(string $secureUrl, string $type): ?string
@@ -153,7 +168,9 @@ class CloudinaryUploadService
 
         $publicId = substr('/'.$path, $markerPosition + strlen($marker));
         $publicId = preg_replace('/^v\d+\//', '', $publicId) ?: $publicId;
-        $publicId = preg_replace('/\.[^\/\.]+$/', '', $publicId) ?: $publicId;
+        if ($this->resourceTypeFor($type) !== 'raw') {
+            $publicId = preg_replace('/\.[^\/\.]+$/', '', $publicId) ?: $publicId;
+        }
 
         return $publicId !== '' ? $publicId : null;
     }

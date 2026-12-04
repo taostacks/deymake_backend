@@ -100,7 +100,13 @@ class GiftController extends Controller
                 'body' => data_get($transaction->metadata, 'message'),
                 'createdAt' => $transaction->sent_at?->toISOString(),
                 'actor' => data_get($transaction->metadata, 'isPrivate') ? ['id' => null, 'fullName' => 'Anonymous fan'] : ['id' => $transaction->sender_id],
-                'metadata' => ['giftName' => $transaction->gift_name, 'giftCount' => $transaction->quantity, 'amount' => $transaction->coin_amount, 'currency' => 'COIN'],
+                'metadata' => [
+                    'giftName' => $transaction->gift_name,
+                    'giftCount' => $transaction->quantity,
+                    'amount' => $transaction->coin_amount,
+                    'currency' => 'COIN',
+                    'animationUrl' => $transaction->gift?->animation_url,
+                ],
             ]);
         }
 

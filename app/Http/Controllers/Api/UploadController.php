@@ -31,6 +31,12 @@ use Illuminate\Support\Facades\Storage;
  */
 class UploadController extends Controller
 {
+    private const MAX_SVGA_ARCHIVE_ENTRIES = 256;
+
+    private const MAX_SVGA_UNCOMPRESSED_BYTES = 52428800;
+
+    private const MAX_SVGA_SPEC_BYTES = 10485760;
+
     public function media(Upload $upload)
     {
         $isDiscoverableVideo = Video::query()->where('upload_id', $upload->id)->discoverable()->exists();
@@ -96,16 +102,28 @@ class UploadController extends Controller
     private function storeServerUpload(Request $request, CloudinaryUploadService $cloudinaryUploadService): JsonResponse
     {
         $extension = strtolower((string) ($request->file('file')?->getClientOriginalExtension() ?? ''));
+        $isSvga = $extension === 'svga';
         $isLottie = in_array($extension, ['json', 'lottie'], true);
 
         $validated = $request->validate([
-            'file' => $isLottie
-                ? ['required', 'file', 'mimetypes:application/json,text/plain,application/zip,application/octet-stream', 'max:10240']
-                : ['required', 'file', 'mimetypes:image/jpeg,image/png,image/gif,video/mp4,video/quicktime,video/x-msvideo'],
+            'file' => match (true) {
+                $isSvga => ['required', 'file', 'mimetypes:application/zip,application/x-zip-compressed,application/x-svga,application/octet-stream', 'max:10240'],
+                $isLottie => ['required', 'file', 'mimetypes:application/json,text/plain,application/zip,application/octet-stream', 'max:10240'],
+                default => ['required', 'file', 'mimetypes:image/jpeg,image/png,image/gif,video/mp4,video/quicktime,video/x-msvideo'],
+            },
         ]);
 
         /** @var UploadedFile $file */
         $file = $validated['file'];
+
+        if ($isSvga && ! $this->isValidSvgaFile($file)) {
+            return response()->json([
+                'message' => __('messages.upload.failed'),
+                'errors' => [
+                    'file' => [__('messages.upload.failed_detail')],
+                ],
+            ], 422);
+        }
 
         if ($extension === 'json' && ! $this->isValidJsonFile($file)) {
             return response()->json([
@@ -116,7 +134,7 @@ class UploadController extends Controller
             ], 422);
         }
 
-        $type = $this->detectType($file);
+        $type = $isSvga ? 'svga' : $this->detectType($file);
 
         try {
             $uploadedMedia = $cloudinaryUploadService->upload($file, $type, $request->user()?->id);
@@ -248,5 +266,134 @@ class UploadController extends Controller
         json_decode($contents);
 
         return json_last_error() === JSON_ERROR_NONE;
+    }
+
+    private function isValidSvgaFile(UploadedFile $file): bool
+    {
+        $path = $file->getRealPath();
+        if (! is_string($path)) {
+            return false;
+        }
+
+        $archive = new \ZipArchive();
+        if ($archive->open($path, \ZipArchive::CHECKCONS) !== true) {
+            return false;
+        }
+
+        try {
+            if ($archive->numFiles < 1 || $archive->numFiles > self::MAX_SVGA_ARCHIVE_ENTRIES) {
+                return false;
+            }
+
+            $spec = $archive->statName('movie.spec');
+            if (
+                ! is_array($spec)
+                || (int) ($spec['size'] ?? 0) < 1
+                || (int) $spec['size'] > self::MAX_SVGA_SPEC_BYTES
+            ) {
+                return false;
+            }
+
+            $specContents = $archive->getFromName('movie.spec');
+            if (! is_string($specContents)) {
+                return false;
+            }
+
+            $movieSpec = json_decode($specContents, true);
+            $movie = is_array($movieSpec) ? ($movieSpec['movie'] ?? null) : null;
+            $viewBox = is_array($movie) ? ($movie['viewBox'] ?? null) : null;
+            $sprites = is_array($movieSpec) ? ($movieSpec['sprites'] ?? null) : null;
+            $images = is_array($movieSpec) ? ($movieSpec['images'] ?? null) : null;
+            if (
+                json_last_error() !== JSON_ERROR_NONE
+                || ! is_array($movie)
+                || ! is_array($viewBox)
+                || ! is_numeric($viewBox['width'] ?? null)
+                || (float) $viewBox['width'] <= 0
+                || ! is_numeric($viewBox['height'] ?? null)
+                || (float) $viewBox['height'] <= 0
+                || ! is_numeric($movie['fps'] ?? null)
+                || (float) $movie['fps'] <= 0
+                || ! is_numeric($movie['frames'] ?? null)
+                || (int) $movie['frames'] <= 0
+                || ! is_array($sprites)
+                || $sprites === []
+                || ! is_array($images)
+            ) {
+                return false;
+            }
+
+            $hasPlayableFrames = false;
+            foreach ($sprites as $sprite) {
+                if (! is_array($sprite) || ! is_array($sprite['frames'] ?? null)) {
+                    return false;
+                }
+
+                $hasPlayableFrames = $hasPlayableFrames || $sprite['frames'] !== [];
+            }
+            if (! $hasPlayableFrames) {
+                return false;
+            }
+
+            $uncompressedBytes = 0;
+            for ($index = 0; $index < $archive->numFiles; $index++) {
+                $entry = $archive->statIndex($index);
+                if (! is_array($entry) || ! is_string($entry['name'] ?? null)) {
+                    return false;
+                }
+
+                $entryName = str_replace('\\', '/', $entry['name']);
+                if (
+                    str_starts_with($entryName, '/')
+                    || preg_match('#^[A-Za-z]:/#', $entryName) === 1
+                    || preg_match('#(^|/)\.\.(/|$)#', $entryName) === 1
+                ) {
+                    return false;
+                }
+
+                $uncompressedBytes += (int) ($entry['size'] ?? 0);
+                if ($uncompressedBytes > self::MAX_SVGA_UNCOMPRESSED_BYTES) {
+                    return false;
+                }
+            }
+
+            foreach ($images as $key => $imageName) {
+                if (! is_string($imageName) || $imageName === '') {
+                    return false;
+                }
+
+                $normalizedImageName = str_replace('\\', '/', $imageName);
+                if (
+                    str_starts_with($normalizedImageName, '/')
+                    || preg_match('#^[A-Za-z]:/#', $normalizedImageName) === 1
+                    || preg_match('#(^|/)\.\.(/|$)#', $normalizedImageName) === 1
+                    || str_contains($normalizedImageName, "\0")
+                ) {
+                    return false;
+                }
+
+                $imagePath = $normalizedImageName.'.png';
+                $imageStat = $archive->statName($imagePath);
+                if (! is_array($imageStat) || (int) ($imageStat['size'] ?? 0) < 8) {
+                    return false;
+                }
+
+                $imageStream = $archive->getStream($imagePath);
+                if (! is_resource($imageStream)) {
+                    return false;
+                }
+                try {
+                    if (fread($imageStream, 8) !== "\x89PNG\r\n\x1a\n") {
+                        return false;
+                    }
+                } finally {
+                    fclose($imageStream);
+                }
+            }
+
+            return true;
+        } finally {
+            $archive->close();
+        }
     }
 }
